@@ -5,14 +5,14 @@
 // with no event; a re-registration for writing reports the new token. A
 // second registration is EEXIST, deregistering an unknown source ENOENT;
 // a raw descriptor is a source too. The listener binds port 0.
-import std.debug.assert;
-import std.process.panic;
+import std.panicking;
 import poll;
 import std.net.tcp;
 import std.net.socket_names;
-import std.net.socket_address;
-import std.os.poll;
-import std.time.duration;
+import std.net.socket_addr;
+import std.net.parser;
+import poll.poller;
+import std.time;
 
 def millis(n: int): option duration { return duration_from_milliseconds(n); }
 

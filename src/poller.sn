@@ -1,0 +1,116 @@
+// The readiness poller (docs/en/reference/concurrency.md, "Readiness polling"):
+// one kernel object that tells which of many non-blocking descriptors can be
+// read or written, so one thread serves thousands of connections instead of
+// one blocked thread per connection:
+//
+// - Linux, Android: epoll (epoll_create1, epoll_ctl, epoll_pwait).
+// - FreeBSD: kqueue and kevent, as raw system calls.
+// - macOS: kqueue and kevent from libSystem, the supported Darwin interface.
+// - Windows: WSAPoll over a registration table the poller keeps itself
+//   (WSAPoll has no kernel object to register with).
+// - Every other target: not supported (هل_المستطلع_مدعوم answers خطأ and
+//   every call fails with -95, EOPNOTSUPP).
+//
+// Every registration is one-shot: after one event the descriptor is
+// disarmed until أعد_تسليح_في_مستطلع arms it again. Several threads can then
+// wait on one poller at once and each descriptor is handed to exactly one of
+// them at a time (EPOLLONESHOT; kqueue EV_ONESHOT), which is how a pool of
+// worker threads shares one poller without locking each connection.
+//
+// Interest is reading, writing or both. With both, kqueue arms two
+// one-shot filters, which fire as two events (possibly on two threads at
+// once), so a pool of threads sharing one poller should arm one direction
+// at a time: a connection waits to read until its output is blocked, then
+// waits to write. epoll and io_uring report both directions in one event.
+//
+// A token is the caller's ط64 naming the descriptor (a connection slot); the
+// event gives it back. Errors are negated native error codes, as std.net.
+// A wait interrupted by a signal answers 0 events.
+//
+// Nothing here is thread-unsafe: the kernel object (on Windows, the
+// table's lock) serializes registration and waiting.
+
+@@تكوين(كل(أي(نظام_تشغيل_الهدف = «linux»، نظام_تشغيل_الهدف = «android»)، ليس(معمارية_الهدف = «ve»)))
+عام استورد استطلاع.إي_بول;
+@@تكوين(كل(أي(نظام_تشغيل_الهدف = «linux»، نظام_تشغيل_الهدف = «android»)، ليس(معمارية_الهدف = «ve»)، أي(معمارية_الهدف = «x86_64»، معمارية_الهدف = «aarch64»، معمارية_الهدف = «riscv64»، معمارية_الهدف = «loongarch64»)))
+عام استورد استطلاع.حلقة_دخ;
+@@تكوين(كل(أي(نظام_تشغيل_الهدف = «linux»، نظام_تشغيل_الهدف = «android»)، ليس(معمارية_الهدف = «ve»)، ليس(أي(معمارية_الهدف = «x86_64»، معمارية_الهدف = «aarch64»، معمارية_الهدف = «riscv64»، معمارية_الهدف = «loongarch64»))))
+عام استورد استطلاع.حلقة_دخ_غير_مدعومة;
+@@تكوين(أي(نظام_تشغيل_الهدف = «freebsd»، نظام_تشغيل_الهدف = «macos»))
+عام استورد استطلاع.كيو;
+@@تكوين(نظام_تشغيل_الهدف = «windows»)
+عام استورد استطلاع.استطلاع_ويندوز;
+@@تكوين(ليس(أي(كل(أي(نظام_تشغيل_الهدف = «linux»، نظام_تشغيل_الهدف = «android»)، ليس(معمارية_الهدف = «ve»))، نظام_تشغيل_الهدف = «freebsd»، نظام_تشغيل_الهدف = «macos»، نظام_تشغيل_الهدف = «windows»)))
+عام استورد استطلاع.غير_مدعوم;
+
+// A wait that found nothing, and one a signal cut short.
+عام من المكتبة.نظام.دخ.أخطاء استورد هل_خطأ_سيحظر، هل_خطأ_مقاطعة، is_would_block، is_interrupted;
+
+@@اشتق(نسخ، استنساخ)
+عام تعداد اهتمام_مستطلع {
+    قراءة،
+    كتابة،
+    كلاهما،
+}
+
+// One ready descriptor. انتهى is the peer's hang-up or an error on the
+// descriptor: the owner should read once more (to see EOF or the error)
+// and close it.
+عام بنية حدث_مستطلع {
+    الرمز: ط64،
+    قابل_للقراءة: منطقي،
+    قابل_للكتابة: منطقي،
+    انتهى: منطقي
+}
+
+@@اشتق(نسخ، استنساخ)
+عام بنية مستطلع { الواصف: عدد، الحلقة: حلقة_مستطلع }
+
+// An io_uring poller's rings (Linux; أنشئ_مستطلع_حلقي): absolute addresses
+// of the mapped rings' fields. Unused (مفعلة false) everywhere else.
+@@اشتق(نسخ، استنساخ)
+عام بنية حلقة_مستطلع {
+    مفعلة: منطقي،
+    ق_رأس: ط64، ق_ذيل: ط64، ق_قناع: ط64، ق_مصفوفة: ط64، ق_عدد: ط64،
+    إ_رأس: ط64، إ_ذيل: ط64، إ_قناع: ط64، إ_مدخلات: ط64،
+    المدخلات: ط64،
+    ق_منطقة: ط64، ق_طول: ط64، إ_منطقة: ط64، إ_طول: ط64، م_طول: ط64
+}
+
+عام عرف حلقة_مستطلع_فارغة(): حلقة_مستطلع {
+    ليكن الناتج: حلقة_مستطلع = {
+        مفعلة: خطأ، ق_رأس: 0، ق_ذيل: 0، ق_قناع: 0، ق_مصفوفة: 0، ق_عدد: 0،
+        إ_رأس: 0، إ_ذيل: 0، إ_قناع: 0، إ_مدخلات: 0، المدخلات: 0،
+        ق_منطقة: 0، ق_طول: 0، إ_منطقة: 0، إ_طول: 0، م_طول: 0
+    };
+    أرجع الناتج;
+}
+
+// A caller-owned event buffer: each waiting thread keeps its own and reuses
+// it, so a wait allocates nothing.
+عام بنية مخزن_أحداث_مستطلع {
+    البايتات: متجه ط8،
+    السعة: طبيعي،
+    العدد: طبيعي
+}
+
+عام عرف عدد_أحداث_مستطلع(المخزن: &مخزن_أحداث_مستطلع): طبيعي { أرجع (*المخزن).العدد; }
+
+عام مرادف poller = مستطلع;
+عام مرادف poll_interest = اهتمام_مستطلع;
+عام مرادف poll_interest.read = اهتمام_مستطلع.قراءة;
+عام مرادف poll_interest.write = اهتمام_مستطلع.كتابة;
+عام مرادف poll_interest.both = اهتمام_مستطلع.كلاهما;
+عام مرادف poll_event = حدث_مستطلع;
+عام مرادف poll_events = مخزن_أحداث_مستطلع;
+عام مرادف poll_supported = هل_المستطلع_مدعوم;
+عام مرادف poller_new = أنشئ_مستطلع;
+عام مرادف ring_poller_new = أنشئ_مستطلع_حلقي;
+عام مرادف poller_register = سجل_في_مستطلع;
+عام مرادف poller_rearm = أعد_تسليح_في_مستطلع;
+عام مرادف poller_deregister = ألغ_من_مستطلع;
+عام مرادف poll_events_new = أنشئ_مخزن_أحداث_مستطلع;
+عام مرادف poller_wait = انتظر_مستطلع;
+عام مرادف poll_event_at = حدث_مستطلع_عند;
+عام مرادف poll_events_count = عدد_أحداث_مستطلع;
+عام مرادف poller_close = أغلق_مستطلع;

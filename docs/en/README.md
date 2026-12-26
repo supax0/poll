@@ -34,6 +34,7 @@ supax add poll
 | Module | Arabic name | Contents |
 |---|---|---|
 | `poll` | `استطلاع` | The registry and its events |
+| `poll.poller` | `استطلاع.مستطلع` | The poller the registry is built on, which many threads can share |
 
 ## Notes
 
